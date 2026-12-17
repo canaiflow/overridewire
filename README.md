@@ -59,6 +59,37 @@ Evidence flags, not legal verdicts:
 `report` emits counts by purpose, data class, destination, tool and human
 decision: a starting draft for ROPA (Art. 30) and DSFA (Art. 35) work.
 
+## Enforcement gateway
+
+Recording is not enforcement. `gateway.py` is the point where the agent
+stops deciding: the agent only declares intent, the gateway executes the
+registered effect itself. Default is DENY.
+
+A sensitive effect needs a signed, single use, expiring human gate
+decision bound to approver, principal, tool, operation, recipient and
+payload digest, with a stated purpose and a written reason. Forged
+approver, expired decision, swapped payload, replay: DENY, fail closed.
+Every step lands in the hash chained audit packet: DECLARE, AUTHZ,
+EFFECT RECEIPT.
+
+A tool call gateway checks the call. This checks whether a named human
+approved exactly this effect, for a written reason. `CoverageAudit`
+names every route that bypasses the gateway instead of claiming
+completeness.
+
+`human_gate_ed25519.py` upgrades the human gate to Ed25519 (RFC 8032),
+no dependencies: the issuer holds the private seed, the gateway only
+the public key. It can verify a human approval, it cannot forge one.
+Same decision shape, same gateway interface.
+
+## Also in this repo
+
+- `SPEC_V1.md` — packet types, expert engine, Merkle checkpoints per RFC 9162.
+- `eba.py` — Effect Bound Authorization: HMAC signed single use capability
+  bound to principal, tool, operation, recipient and request digest.
+  Forged recipient: DENY. Replay of a used capability: DENY.
+- `replay.py` — counterfactual replay, labelled simulation, not proof.
+
 ## Honest limits
 
 - v0 filter grammar: `field == value`, `!=`, `&&`, `||`. No parentheses.
@@ -68,5 +99,10 @@ decision: a starting draft for ROPA (Art. 30) and DSFA (Art. 35) work.
   An uninstrumented tool call is invisible. That is stated, not hidden.
 - This tool records evidence. It is not a compliance certificate and
   does not decide legality.
+- The gateway only protects effects that pass through it. Direct network
+  access beside it stays outside; egress control is the next build step.
+  The Ed25519 implementation is pure Python and not constant time;
+  production needs an audited library plus HSM or authenticator.
+  Capability issuance in `eba.py` remains HMAC based.
 
 Apache 2.0.
