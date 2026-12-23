@@ -99,3 +99,33 @@ def test_expired_decision_denied():
     result = run(gateway, decision(issuer, ttl=-1))
     assert result["reason"] == "human gate decision expired"
     assert sent == []
+
+
+def test_concurrent_identical_decision_is_consumed_once():
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    issuer = Ed25519HumanGateIssuer(SEED)
+    verifier = Ed25519HumanGateVerifier(issuer.public_key)
+    approved = decision(issuer)
+    workers = 40
+
+    class ContendedSet(set):
+        def __contains__(self, value):
+            # Release the GIL in the check/add window to exercise atomicity.
+            time.sleep(0.01)
+            return super().__contains__(value)
+
+    verifier.consumed = ContendedSet()
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(
+            lambda _: verifier.verify_and_consume(
+                approved, "agent", "email.send", "SEND",
+                "a@example.com", REQUEST),
+            range(workers),
+        ))
+
+    assert sum(1 for accepted, _ in results if accepted) == 1
+    assert sum(1 for accepted, reason in results
+               if not accepted and reason == "human gate decision reuse") == workers - 1

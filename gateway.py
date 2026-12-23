@@ -16,9 +16,11 @@ service and asymmetric verification at the gateway.
 import hashlib
 import hmac
 import secrets
+import threading
 import time
 
-from eba import Gateway, canonical, digest
+from eba import (Gateway, canonical, digest, freeze_request, thaw_request,
+                  snapshot_digest)
 
 
 def _secret_bytes(secret):
@@ -68,6 +70,7 @@ class HumanGateVerifier:
     def __init__(self, secret):
         self._secret = _secret_bytes(secret)
         self.consumed = set()
+        self._consume_lock = threading.Lock()
 
     def verify_and_consume(self, decision, principal, tool, operation,
                            recipient, request):
@@ -87,8 +90,6 @@ class HumanGateVerifier:
             return False, "human gate decision malformed"
         if not hmac.compare_digest(str(decision["signature"]), expected):
             return False, "human gate signature invalid"
-        if decision["decision_id"] in self.consumed:
-            return False, "human gate decision reuse"
         try:
             expired = time.time() > float(decision["expires_at"])
         except (TypeError, ValueError):
@@ -106,19 +107,31 @@ class HumanGateVerifier:
             return False, "human gate accountability fields missing"
         # Consume before the effect: an unknown outcome must not make the
         # same human decision reusable.
-        self.consumed.add(decision["decision_id"])
+        with self._consume_lock:
+            if decision["decision_id"] in self.consumed:
+                return False, "human gate decision reuse"
+            self.consumed.add(decision["decision_id"])
         return True, "human gate decision accepted"
 
 
 class EnforcementGateway:
     def __init__(self, secret, human_gate_verifier=None):
-        self._eba = Gateway(secret=secret)
+        self._audit_secret = _secret_bytes(secret)
+        self._eba = Gateway(secret=self._audit_secret)
         self._human_gate = human_gate_verifier
         self._tools = {}
         self.packets = []
         self._prev = "0" * 64
 
     def register(self, tool, effect, sensitive=False):
+        if not isinstance(tool, str) or not tool.strip():
+            raise ValueError("tool must be a non-empty string")
+        if not callable(effect):
+            raise TypeError("effect must be callable")
+        if not isinstance(sensitive, bool):
+            raise TypeError("sensitive must be a bool")
+        if tool in self._tools:
+            raise ValueError(f"tool already registered: {tool}")
         self._tools[tool] = {"effect": effect, "sensitive": sensitive}
 
     def _packet(self, kind, data):
@@ -136,29 +149,44 @@ class EnforcementGateway:
 
     def run(self, principal, tool, operation, recipient, request,
             human_decision=None, policy=None):
+        # The immutable bytes are the sole request authority for this run.
+        # Callbacks receive detached JSON copies, never the caller's object.
+        try:
+            request_snapshot = freeze_request(request)
+            request_digest = snapshot_digest(request_snapshot)
+        except (TypeError, ValueError, UnicodeError, RecursionError):
+            return self._deny("request malformed")
+
+        recipient_ref = hmac.new(
+            self._audit_secret, str(recipient).encode("utf-8"), hashlib.sha256
+        ).hexdigest()
         self._packet("DECLARE", {"principal": principal, "tool": tool,
                                  "operation": operation,
-                                 "recipient": recipient,
-                                 "request_digest": digest(request)})
+                                 "recipient_ref": recipient_ref,
+                                 "request_digest": request_digest})
         entry = self._tools.get(tool)
         if entry is None:
             return self._deny("unregistered tool")
-        # Default DENY: a missing policy is not permission.
+
+        # Missing policy is not permission. Only the literal bool True grants.
         if policy is None:
             return self._deny("policy missing")
         try:
-            allowed = bool(policy(
-                principal, tool, operation, recipient, request))
+            allowed = policy(
+                principal, tool, operation, recipient,
+                thaw_request(request_snapshot)
+            ) is True
         except Exception:
             allowed = False
         if not allowed:
             return self._deny("policy")
+
         if entry["sensitive"]:
             if self._human_gate is None:
                 return self._deny("human gate verifier missing")
             accepted, reason = self._human_gate.verify_and_consume(
                 human_decision, principal, tool, operation, recipient,
-                request)
+                thaw_request(request_snapshot))
             if not accepted:
                 return self._deny(reason)
             # Evidence without copying the free-text reason into every audit
@@ -170,11 +198,16 @@ class EnforcementGateway:
                 "reason_digest": digest(human_decision["reason"]),
                 "expires_at": human_decision["expires_at"],
             })
-        cap = self._eba.issue(principal, tool, operation, recipient, request)
+
+        cap = self._eba.issue(
+            principal, tool, operation, recipient,
+            thaw_request(request_snapshot))
         self._packet("AUTHZ_DECISION", {"nonce": cap["nonce"]})
         receipt = self._eba.execute(
-            cap, principal, tool, operation, recipient, request,
-            effect=lambda: entry["effect"](recipient, request))
+            cap, principal, tool, operation, recipient,
+            thaw_request(request_snapshot),
+            effect=lambda: entry["effect"](
+                recipient, thaw_request(request_snapshot)))
         self._packet("EFFECT_RECEIPT", {"decision": receipt["decision"],
                                         "effect_state": receipt["effect_state"]})
         return receipt
@@ -192,7 +225,7 @@ class EnforcementGateway:
 
 
 class CoverageAudit:
-    """Amazon gap closer: list every route that bypasses the gateway."""
+    """Audit helper that lists routes declared to bypass the gateway."""
 
     def __init__(self, gateway):
         self.gateway = gateway

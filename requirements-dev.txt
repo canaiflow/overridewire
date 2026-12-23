@@ -1,0 +1,2 @@
+# Development/test dependencies only; runtime remains standard-library-only.
+pytest>=8.3

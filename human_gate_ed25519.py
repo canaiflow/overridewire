@@ -16,6 +16,7 @@ change the gateway's own HMAC capability issuance in eba.py.
 """
 import hashlib
 import secrets
+import threading
 import time
 
 from eba import canonical, digest
@@ -181,6 +182,7 @@ class Ed25519HumanGateVerifier:
             raise ValueError("public_key must be 32 bytes")
         self._public_key = bytes(public_key)
         self.consumed = set()
+        self._consume_lock = threading.Lock()
 
     def verify_and_consume(self, decision, principal, tool, operation,
                            recipient, request):
@@ -201,8 +203,6 @@ class Ed25519HumanGateVerifier:
             return False, "human gate decision malformed"
         if not ed25519_verify(self._public_key, message, signature):
             return False, "human gate signature invalid"
-        if decision["decision_id"] in self.consumed:
-            return False, "human gate decision reuse"
         try:
             expired = time.time() > float(decision["expires_at"])
         except (TypeError, ValueError):
@@ -218,5 +218,9 @@ class Ed25519HumanGateVerifier:
         if not all(isinstance(decision[k], str) and decision[k].strip()
                    for k in ("approver_id", "purpose", "reason")):
             return False, "human gate accountability fields missing"
-        self.consumed.add(decision["decision_id"])
+        # Signature and binding checks may run concurrently; consumption is atomic.
+        with self._consume_lock:
+            if decision["decision_id"] in self.consumed:
+                return False, "human gate decision reuse"
+            self.consumed.add(decision["decision_id"])
         return True, "human gate decision accepted"

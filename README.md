@@ -1,108 +1,107 @@
 # OverrideWire
 
-**Packet capture for AI agents. Local. Hash chained. Purpose bound.**
+**Local audit packets for AI-agent execution. Purpose-labelled. Hash-chained.**
 
-Wireshark showed network engineers every packet. Agent observability tools
-show traces, then charge per trace and ship operational data to a cloud.
-OverrideWire records every agent step as one packet, on your machine,
-with the fields an auditor actually asks for:
+OverrideWire is an experimental, dependency-free Python prototype. It records
+explicitly instrumented agent activity in a local JSON Lines ledger. Each
+packet stores operational metadata and a digest of the supplied payload, not
+the payload itself.
 
-- declared purpose vs actual purpose (purpose drift is a finding, not a vibe)
-- data class: public, internal, personal, special, secret
-- destination: local, internal, external
-- human decision: none, approved, rejected, override, plus override reason
-- payload SHA-256 only. Payloads are never stored by default.
-- hash chain over all packets. Edit an old packet and verification fails.
+## Capabilities
 
-Companion to Override Arena: the Arena measures before deployment where
-authorized humans break controls under pressure. OverrideWire proves after
-deployment what the agent and the human actually did. Test, then evidence.
+- Local recording; the recorder makes no network calls.
+- SHA-256 payload digests and a verifiable packet hash chain.
+- Deterministic evidence flags for selected purpose, data-classification,
+  destination, and human-decision combinations.
+- Effect-bound, short-lived, single-use HMAC capabilities.
+- A registered-effect gateway with optional policy checks and signed human
+  approvals.
+- An experimental Ed25519 issuer/verifier split.
+- Counterfactual rule simulation, explicitly labelled as simulation.
 
-## Run it
+## Status
+
+OverrideWire is an early **0.x research prototype**, not a production security
+product. It does not provide complete agent monitoring, tamper-proof storage,
+external timestamping, durable distributed replay prevention, automatic
+network interception, or compliance certification. It only records events
+that an integration explicitly sends to it.
+
+## Requirements and tests
+
+- Python 3.10+
+- No runtime third-party dependencies; `pytest` is development-only.
 
 ```bash
-python3 overridewire.py demo examples/demo.owire.jsonl
-python3 overridewire.py verify examples/demo.owire.jsonl
-python3 overridewire.py filter examples/demo.owire.jsonl "human_decision == override"
-python3 overridewire.py filter examples/demo.owire.jsonl "data_class == personal && destination == external"
-python3 overridewire.py report examples/demo.owire.jsonl
-python3 -m unittest discover -s tests -v
+python -m pip install -r requirements-dev.txt
+python -m pytest --collect-only -q tests
+python -m pytest -q tests
+python -m compileall -q .
+python overridewire.py demo /tmp/overridewire-demo.jsonl
+python overridewire.py verify /tmp/overridewire-demo.jsonl
+python overridewire.py report /tmp/overridewire-demo.jsonl
 ```
 
-No dependencies. No network calls. Python 3.10+ standard library only.
-
-## Integrate in three lines
+## Quick start
 
 ```python
 from overridewire import Recorder
-rec = Recorder("support-agent", "capture.owire.jsonl")
-rec.record("tool_call", tool="email.send", purpose_declared="ticket.reply",
-           data_class="personal", destination="external",
-           human_decision="approved", payload=body)
+
+recorder = Recorder("support-agent", "capture.owire.jsonl")
+recorder.record(
+    "tool_call", tool="email.send",
+    purpose_declared="ticket.reply", purpose_actual="ticket.reply",
+    data_class="personal", destination="external",
+    human_decision="approved",
+    payload={"subject": "Example", "body": "Synthetic content"},
+)
 ```
 
-The body is hashed, not stored. The packet is appended and sealed into
-the chain. A recorder refuses to extend a chain that fails verification.
+The payload is hashed and not copied into the packet. Metadata fields can
+still identify people or systems. Do not record personal data, credentials,
+secrets, tokens, or customer content in metadata.
 
-## Detectors
+## Components
 
-Evidence flags, not legal verdicts:
+| File | Responsibility |
+|---|---|
+| `overridewire.py` | Recorder, packet verification, filters and evidence detectors |
+| `eba.py` | HMAC-signed effect-bound capabilities |
+| `gateway.py` | Registered-effect gateway and human approval checks |
+| `human_gate_ed25519.py` | Experimental pure-Python Ed25519 implementation |
+| `replay.py` | Counterfactual rule simulation |
+| `SPEC_V1.md` | Design and implementation status |
+| `docs/THREAT_MODEL.md` | Assets, trust boundaries, threats and limitations |
 
-- `purpose_drift` — actual purpose differs from declared purpose. GDPR Art. 5(1)(b).
-- `personal_data_external_without_gate` — personal or special data to an
-  external destination with no human gate. Art. 5, 25, 32.
-- `override_without_reason` — human override with no recorded reason.
-  Art. 5(2) accountability.
-- `special_category_external` — special category data externally.
-  Art. 9, 35. DSFA evidence needed.
+## Security limitations
 
-`report` emits counts by purpose, data class, destination, tool and human
-decision: a starting draft for ROPA (Art. 30) and DSFA (Art. 35) work.
+- A local hash chain detects individual packet changes. An attacker who can
+  replace the whole file can recompute the chain. Use independent anchoring
+  for stronger evidence.
+- Hashes of low-entropy payloads can be guessed. A digest is not anonymisation.
+- An uninstrumented tool call is invisible.
+- The gateway protects only effects routed through it.
+- Each gateway run authorizes one canonical JSON request snapshot; policy, human gate, capability and effect receive detached copies of that same snapshot.
+- One `Recorder` instance serializes thread writes to its ledger. Multiple recorder instances or processes are not coordinated.
+- Replay caches are process-local. They do not survive restarts and are not
+  shared across processes or gateway instances.
+- The pure-Python Ed25519 code is not constant-time and is not suitable for
+  production key custody.
+- HMAC authenticates possession of a secret, not the real-world identity of
+  the named approver.
+- Detector output is evidence for human review, not a legal conclusion, ROPA,
+  DPIA/DSFA, or compliance certificate.
 
-## Enforcement gateway
+See [SPEC_V1.md](SPEC_V1.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md),
+[SECURITY.md](SECURITY.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Recording is not enforcement. `gateway.py` is the point where the agent
-stops deciding: the agent only declares intent, the gateway executes the
-registered effect itself. Default is DENY.
+## Contributing
 
-A sensitive effect needs a signed, single use, expiring human gate
-decision bound to approver, principal, tool, operation, recipient and
-payload digest, with a stated purpose and a written reason. Forged
-approver, expired decision, swapped payload, replay: DENY, fail closed.
-Every step lands in the hash chained audit packet: DECLARE, AUTHZ,
-EFFECT RECEIPT.
+Focused bug reports, tests, documentation corrections, and scoped pull
+requests are welcome. Use synthetic data and follow
+[CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately as
+described in [SECURITY.md](SECURITY.md).
 
-A tool call gateway checks the call. This checks whether a named human
-approved exactly this effect, for a written reason. `CoverageAudit`
-names every route that bypasses the gateway instead of claiming
-completeness.
+## License
 
-`human_gate_ed25519.py` upgrades the human gate to Ed25519 (RFC 8032),
-no dependencies: the issuer holds the private seed, the gateway only
-the public key. It can verify a human approval, it cannot forge one.
-Same decision shape, same gateway interface.
-
-## Also in this repo
-
-- `SPEC_V1.md` — packet types, expert engine, Merkle checkpoints per RFC 9162.
-- `eba.py` — Effect Bound Authorization: HMAC signed single use capability
-  bound to principal, tool, operation, recipient and request digest.
-  Forged recipient: DENY. Replay of a used capability: DENY.
-- `replay.py` — counterfactual replay, labelled simulation, not proof.
-
-## Honest limits
-
-- v0 filter grammar: `field == value`, `!=`, `&&`, `||`. No parentheses.
-- Hash chain is tamper evident, not tamper proof. Anchor the head hash
-  externally (ticket, mail, timestamp service) for real chain of custody.
-- Recording is only as complete as the integration points you instrument.
-  An uninstrumented tool call is invisible. That is stated, not hidden.
-- This tool records evidence. It is not a compliance certificate and
-  does not decide legality.
-- The gateway only protects effects that pass through it. Direct network
-  access beside it stays outside; egress control is the next build step.
-  The Ed25519 implementation is pure Python and not constant time;
-  production needs an audited library plus HSM or authenticator.
-  Capability issuance in `eba.py` remains HMAC based.
-
-Apache 2.0.
+Apache-2.0. See [LICENSE](LICENSE).
