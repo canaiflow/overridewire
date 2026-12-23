@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from overridewire import Recorder, apply_filter, demo_packets, detect, verify  # noqa: E402
+from overridewire import Recorder, apply_filter, demo_packets, detect, load, verify  # noqa: E402
 
 
 class TestOverrideWire(unittest.TestCase):
@@ -45,6 +45,46 @@ class TestOverrideWire(unittest.TestCase):
             path.write_text("".join(json.dumps(asdict(p)) + "\n" for p in packets))
             with self.assertRaises(ValueError):
                 Recorder("a", path)
+
+
+    def test_recorder_serializes_concurrent_file_writes(self):
+        import tempfile
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        workers = 16
+        writes_per_worker = 25
+        total = workers * writes_per_worker
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "concurrent.jsonl"
+            recorder = Recorder("parallel-agent", path)
+            start = threading.Barrier(workers)
+
+            def write_batch(worker):
+                start.wait()
+                return [
+                    recorder.record(
+                        "tool_call", tool="test.concurrent",
+                        payload={"worker": worker, "index": index},
+                    )
+                    for index in range(writes_per_worker)
+                ]
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                batches = list(pool.map(write_batch, range(workers)))
+
+            self.assertEqual(sum(len(batch) for batch in batches), total)
+            self.assertEqual(len(recorder.packets), total)
+            self.assertEqual([p.seq for p in recorder.packets],
+                             list(range(1, total + 1)))
+            self.assertTrue(verify(recorder.packets)[0])
+
+            reloaded = load(path)
+            self.assertEqual(len(reloaded), total)
+            self.assertEqual([p.seq for p in reloaded],
+                             list(range(1, total + 1)))
+            self.assertTrue(verify(reloaded)[0])
 
 
 if __name__ == "__main__":

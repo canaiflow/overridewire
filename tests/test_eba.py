@@ -54,6 +54,18 @@ class TestEffectBoundAuthorization(unittest.TestCase):
         again = self.g.execute(self.cap, *ARGS, REQ, effect=lambda: {"sent": True})
         self.assertEqual(again["reason"], "nonce reuse")
 
+    def test_concurrent_replay_executes_capability_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        def call(_):
+            return self.g.execute(self.cap, *ARGS, REQ,
+                                  effect=lambda: {"sent": True})
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            results = list(pool.map(call, range(40)))
+        self.assertEqual(sum(r["effect_state"] == "confirmed" for r in results), 1)
+        self.assertEqual(sum(r["reason"] == "nonce reuse" for r in results), 39)
+
     def test_no_effect_callable_never_claims_confirmed(self):
         r = self.g.execute(self.cap, *ARGS, REQ)
         self.assertEqual(r["effect_state"], "attempted")

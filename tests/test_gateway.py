@@ -55,6 +55,40 @@ def test_unregistered_tool_denied():
     assert result["decision"] == "DENY" and sent == []
 
 
+def test_duplicate_tool_registration_is_rejected():
+    gateway, _, _ = make()
+    try:
+        gateway.register("email.send", lambda recipient, request: {"sent": True})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("duplicate registration was accepted")
+
+
+def test_policy_requires_literal_true_and_denies_truthy_values():
+    gateway, issuer, sent = make()
+    approved = decision(issuer)
+    for value in (False, None, "true", 1, {"allowed": True}):
+        denied = run(
+            gateway, human_decision=approved,
+            policy=lambda *args, value=value: value,
+        )
+        assert denied["decision"] == "DENY"
+        assert denied["reason"] == "policy"
+        assert sent == []
+    allowed = run(gateway, human_decision=approved, policy=lambda *args: True)
+    assert allowed["effect_state"] == "confirmed" and len(sent) == 1
+
+
+def test_declaration_omits_raw_recipient():
+    gateway, issuer, _ = make()
+    run(gateway, human_decision=decision(issuer))
+    declaration = next(p for p in gateway.packets if p["kind"] == "DECLARE")
+    assert "recipient" not in declaration
+    assert len(declaration["recipient_ref"]) == 64
+    assert "a@example.com" not in str(gateway.packets)
+
+
 def test_boolean_is_not_human_approval():
     gateway, _, sent = make()
     result = run(gateway, human_decision=True)
@@ -128,7 +162,6 @@ def test_issuer_requires_accountability_fields():
         raise AssertionError("empty reason was accepted")
 
 
-
 def test_missing_policy_denies_without_consuming_decision():
     gateway, issuer, sent = make()
     approved = decision(issuer)
@@ -139,3 +172,25 @@ def test_missing_policy_denies_without_consuming_decision():
     allowed = run(gateway, human_decision=approved, policy=lambda *args: True)
     assert allowed["decision"] == "ALLOW"
     assert allowed["effect_state"] == "confirmed" and len(sent) == 1
+
+
+def test_request_snapshot_survives_policy_mutation_of_caller_and_copy():
+    gateway, issuer, sent = make()
+    original = {"file": "report.pdf", "metadata": {"tags": ["approved"]}}
+    expected_snapshot = {"file": "report.pdf", "metadata": {"tags": ["approved"]}}
+    approved = decision(issuer, request=original)
+
+    def policy(principal, tool, operation, recipient, policy_request):
+        assert policy_request is not original
+        original["file"] = "attacker-controlled.pdf"
+        policy_request["metadata"]["tags"].append("policy-mutated")
+        return True
+
+    result = run(
+        gateway, human_decision=approved, request=original, policy=policy
+    )
+    assert result["effect_state"] == "confirmed"
+    assert original["file"] == "attacker-controlled.pdf"
+    assert sent[0][1] == expected_snapshot
+    assert sent[0][1] is not original
+    assert sent[0][1]["metadata"] is not original["metadata"]

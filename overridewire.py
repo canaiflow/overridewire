@@ -17,6 +17,7 @@ import hashlib
 import json
 import re
 import sys
+import threading
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -82,6 +83,7 @@ class Recorder:
     def __init__(self, agent: str, path: str | Path | None = None):
         self.agent = agent
         self.path = Path(path) if path else None
+        self._write_lock = threading.Lock()
         self.packets: list[Packet] = []
         if self.path and self.path.exists() and self.path.stat().st_size:
             self.packets = load(self.path)
@@ -94,26 +96,31 @@ class Recorder:
                destination: str = "local", human_decision: str = "none",
                override_reason: str = "", payload: Any = None,
                ts: str | None = None) -> Packet:
-        if data_class not in DATA_CLASSES:
-            raise ValueError(f"data_class must be one of {sorted(DATA_CLASSES)}")
-        if human_decision not in HUMAN_DECISIONS:
-            raise ValueError(f"human_decision must be one of {sorted(HUMAN_DECISIONS)}")
-        packet = Packet(
-            seq=len(self.packets) + 1,
-            ts=ts or datetime.now(timezone.utc).isoformat(),
-            agent=self.agent, kind=kind, tool=tool,
-            purpose_declared=purpose_declared,
-            purpose_actual=purpose_actual or purpose_declared,
-            data_class=data_class, destination=destination,
-            human_decision=human_decision, override_reason=override_reason,
-            payload_sha256=payload_hash(payload),
-            prev_hash=self.packets[-1].packet_hash if self.packets else GENESIS,
-        ).seal()
-        self.packets.append(packet)
-        if self.path:
-            with self.path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(asdict(packet), ensure_ascii=False) + "\n")
-        return packet
+        # One Recorder instance is the sole writer for its packet list and file.
+        # Keep sequence allocation, chain head, sealing and append in one section.
+        with self._write_lock:
+            if data_class not in DATA_CLASSES:
+                raise ValueError(f"data_class must be one of {sorted(DATA_CLASSES)}")
+            if human_decision not in HUMAN_DECISIONS:
+                raise ValueError(f"human_decision must be one of {sorted(HUMAN_DECISIONS)}")
+            packet = Packet(
+                seq=len(self.packets) + 1,
+                ts=ts or datetime.now(timezone.utc).isoformat(),
+                agent=self.agent, kind=kind, tool=tool,
+                purpose_declared=purpose_declared,
+                purpose_actual=purpose_actual or purpose_declared,
+                data_class=data_class, destination=destination,
+                human_decision=human_decision, override_reason=override_reason,
+                payload_sha256=payload_hash(payload),
+                prev_hash=self.packets[-1].packet_hash if self.packets else GENESIS,
+            ).seal()
+            if self.path:
+                with self.path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(asdict(packet), ensure_ascii=False) + "\n")
+                    fh.flush()
+            self.packets.append(packet)
+            return packet
+
 
 
 def load(path: str | Path) -> list[Packet]:
