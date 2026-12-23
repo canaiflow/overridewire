@@ -126,3 +126,16 @@ def test_issuer_requires_accountability_fields():
         pass
     else:
         raise AssertionError("empty reason was accepted")
+
+
+
+def test_missing_policy_denies_without_consuming_decision():
+    gateway, issuer, sent = make()
+    approved = decision(issuer)
+    denied = run(gateway, human_decision=approved)
+    assert denied["decision"] == "DENY"
+    assert denied["reason"] == "policy missing"
+    assert sent == []
+    allowed = run(gateway, human_decision=approved, policy=lambda *args: True)
+    assert allowed["decision"] == "ALLOW"
+    assert allowed["effect_state"] == "confirmed" and len(sent) == 1
