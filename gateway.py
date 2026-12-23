@@ -143,8 +143,11 @@ class EnforcementGateway:
         entry = self._tools.get(tool)
         if entry is None:
             return self._deny("unregistered tool")
+        # Default DENY: a missing policy is not permission.
+        if policy is None:
+            return self._deny("policy missing")
         try:
-            allowed = True if policy is None else bool(policy(
+            allowed = bool(policy(
                 principal, tool, operation, recipient, request))
         except Exception:
             allowed = False
