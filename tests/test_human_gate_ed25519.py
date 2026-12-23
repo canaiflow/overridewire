@@ -61,7 +61,7 @@ def decision(issuer, **overrides):
 
 def run(gateway, human_decision=None, request=REQUEST):
     return gateway.run("agent", "email.send", "SEND", "a@example.com",
-                       request, human_decision=human_decision)
+                       request, human_decision=human_decision, policy=lambda *args: True)
 
 
 def test_valid_decision_runs_effect_once():
