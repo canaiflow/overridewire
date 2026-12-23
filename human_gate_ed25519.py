@@ -117,12 +117,18 @@ def ed25519_sign(seed, message):
     return _encodepoint(R) + _encodeint(S)
 
 
+def _is_small_order(point):
+    return _scalarmult(point,8)==[0,1]
+
+
 def ed25519_verify(public_key, message, signature):
     try:
         if len(public_key) != 32 or len(signature) != 64:
             return False
         R = _decodepoint(signature[:32])
         A = _decodepoint(bytes(public_key))
+            if _is_small_order(A) or _is_small_order(R):
+                return False
         S = _decodeint(signature[32:])
         if S >= _L:
             return False
