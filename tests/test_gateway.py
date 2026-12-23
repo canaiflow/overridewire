@@ -39,7 +39,7 @@ def decision(issuer, **overrides):
     return issuer.issue(**values)
 
 
-def run(gateway, human_decision=None, request=REQUEST, policy=None):
+def run(gateway, human_decision=None, request=REQUEST, policy=lambda *args: True):
     return gateway.run(
         "agent", "email.send", "SEND", "a@example.com", request,
         human_decision=human_decision, policy=policy,
@@ -132,7 +132,7 @@ def test_issuer_requires_accountability_fields():
 def test_missing_policy_denies_without_consuming_decision():
     gateway, issuer, sent = make()
     approved = decision(issuer)
-    denied = run(gateway, human_decision=approved)
+    denied = run(gateway, human_decision=approved, policy=None)
     assert denied["decision"] == "DENY"
     assert denied["reason"] == "policy missing"
     assert sent == []
